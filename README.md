@@ -151,6 +151,25 @@ Explore the example notebooks in the [`notebooks/`](notebooks/) directory:
 - **`efficient_frontier.ipynb`**: A quick tutorial on how to generate efficient frontier.
 - **`rebalancing_strategies.ipynb`** Introduction to dynamic re-balancing and examples of testing strategies
 
+### Custom Scenario Generators
+
+`ScenarioGenerationSettings.fit_type` names the scenario generator that `generate_cvar_data`, and with it the efficient frontier and rebalancing, draws scenarios from. Besides the built-in `gaussian`, `kde`, and `no_fit`, it can name a generator that another package provides, so a new scenario model plugs in without a change to this library.
+
+A generator is a function `generate(returns_dict, settings)` that returns `scenario_generators.Scenarios(R, mean=None, p=None)`. `R` holds the scenarios, shape `(num_scenarios, n_assets)`; `mean` replaces the expected returns (None keeps the look-back window's mean), and `p` the scenario probabilities (None weights them equally). `returns_dict` is what `utils.calculate_returns` builds, `return_type` and `freq` included, and `settings.generator_options` holds the generator's own options.
+
+A package makes its generator available by declaring an entry point, and `fit_type="<name>"` works once the package is installed:
+
+```toml
+[project.entry-points."portfolio_optimization.scenario_generators"]
+my_model = "my_package:generate"
+```
+
+```python
+ScenarioGenerationSettings(num_scen=10000, fit_type="my_model", generator_options={"alpha": 0.5})
+```
+
+For a generator defined in a notebook or script, `scenario_generators.register("my_model", generate)` does the same for the running process.
+
 ### Streamlit GTC Demo
 
 The Streamlit demo from the GTC branch is available under [`demo/`](demo/) as a dynamic rebalancing app.

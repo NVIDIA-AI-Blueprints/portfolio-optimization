@@ -94,6 +94,15 @@ Synthetic financial data generation using stochastic processes.
 - Path simulation for forward-looking scenarios
 - Calibration from historical data
 
+#### `scenario_generators`
+The scenario generators that `ScenarioGenerationSettings.fit_type` names.
+
+**Features:**
+- Built-in `gaussian`, `kde` and `no_fit` generators
+- `register(name, generator)` for a generator defined in the running process
+- Entry-point group `portfolio_optimization.scenario_generators` for generators that other packages provide
+- `Scenarios(R, mean=None, p=None)`, the value a generator returns
+
 ### Utilities
 
 #### `utils`

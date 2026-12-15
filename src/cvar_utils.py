@@ -10,7 +10,7 @@ import pandas as pd
 import seaborn as sns
 import sklearn.neighbors
 
-from . import scenario_generation, utils
+from . import scenario_generation, scenario_generators, utils
 from .cvar_data import CvarData
 from .cvar_parameters import CvarParameters
 from .portfolio import Portfolio
@@ -124,8 +124,10 @@ def generate_cvar_data(
 ):
     """Generate CvarData for CVaR optimization.
 
-    Creates the CvarData dataclass containing scenarios and probabilities
-    based on the specified fit type (Gaussian, KDE, or historical).
+    Creates the CvarData dataclass from the scenarios of the generator that
+    ``scenario_generation_settings.fit_type`` names: a built-in one
+    ('gaussian', 'kde', 'no_fit') or an installed plugin's (see
+    ``scenario_generators``).
 
     Parameters
     ----------
@@ -133,7 +135,7 @@ def generate_cvar_data(
         Dictionary containing returns data with mean, covariance, and returns.
     scenario_generation_settings : ScenarioGenerationSettings
         Configuration for scenario generation including number of scenarios,
-        fit type, and KDE settings.
+        fit type, and KDE or plugin settings.
 
     Returns
     -------
@@ -143,49 +145,24 @@ def generate_cvar_data(
     Raises
     ------
     ValueError
-        If fit_type is not "gaussian", "kde", or "no_fit".
+        If no scenario generator has the name ``fit_type``, or the generator
+        returns scenarios whose shape does not match the assets.
     """
-    return_mean = returns_dict["mean"]
-    returns_data = returns_dict["returns"]
-    num_scen = scenario_generation_settings.num_scen
-    fit_type = scenario_generation_settings.fit_type
-    verbose = scenario_generation_settings.verbose
-    kde_settings = scenario_generation_settings.kde_settings
-    seed = scenario_generation_settings.seed
+    generator = scenario_generators.get(scenario_generation_settings.fit_type)
+    scenarios = generator(returns_dict, scenario_generation_settings)
 
-    if fit_type == "gaussian":  # Gaussian distribution
-        covariance = returns_dict["covariance"]
-        # default_rng(None) draws fresh entropy, matching the previous
-        # global-RNG behaviour when no seed is configured.
-        rng = np.random.default_rng(seed)
-        R_log = rng.multivariate_normal(return_mean, covariance, size=num_scen)
-        R = np.transpose(R_log)
-        p = np.ones(num_scen) / num_scen  # probability of each scenario
-
-    elif fit_type == "kde":  # kde distribution
-        R_log = generate_samples_kde(
-            num_scen,
-            returns_data,
-            kde_settings=kde_settings,
-            verbose=verbose,
-            seed=seed,
+    R = np.asarray(scenarios.R)
+    n_assets = returns_dict["returns"].shape[1]
+    if R.ndim != 2 or R.shape[1] != n_assets:
+        raise ValueError(
+            f"Scenario generator {scenario_generation_settings.fit_type!r} returned "
+            f"scenarios of shape {R.shape}; expected (num_scenarios, {n_assets})."
         )
-        R = np.transpose(R_log)
-        p = np.ones(num_scen) / num_scen  # probability of each scenario
+    num_scen = R.shape[0]
+    p = np.ones(num_scen) / num_scen if scenarios.p is None else scenarios.p
+    mean = returns_dict["mean"] if scenarios.mean is None else scenarios.mean
 
-    elif fit_type == "no_fit":  # use input data directly
-        # np.asarray first: returns_data is a DataFrame, and np.transpose on a
-        # DataFrame returns a DataFrame, which CvarData.R (typed np.ndarray)
-        # rejects at validation. The gaussian and kde paths already transpose
-        # ndarrays, so this was the only path that produced a DataFrame.
-        R = np.transpose(np.asarray(returns_data))
-        num_scen = R.shape[1]
-        p = np.ones(num_scen) / num_scen
-
-    else:
-        raise ValueError("Unsupported fit type: must be from gaussian, kde, or no_fit.")
-
-    cvar_data = CvarData(mean=return_mean, R=R, p=p)
+    cvar_data = CvarData(mean=mean, R=R.T, p=p)
 
     returns_dict["cvar_data"] = cvar_data
 

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from importlib.metadata import EntryPoint, EntryPoints
+
 import cvxpy as cp
 import matplotlib
 import numpy as np
@@ -8,7 +10,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from portfolio_optimization import mean_variance_optimizer
+from portfolio_optimization import mean_variance_optimizer, scenario_generators
 from portfolio_optimization.backtest import portfolio_backtester
 from portfolio_optimization.cvar_data import CvarData
 from portfolio_optimization.cvar_optimizer import CVaR
@@ -411,6 +413,85 @@ class TestGenerateCvarData:
     def test_invalid_fit_type(self):
         with pytest.raises(ValidationError):
             ScenarioGenerationSettings(num_scen=50, fit_type="magic")
+
+
+class TestScenarioGeneratorRegistry:
+    """fit_type names a built-in, registered, or entry-point scenario generator."""
+
+    @pytest.fixture(autouse=True)
+    def _isolated_registry(self, monkeypatch):
+        monkeypatch.setattr(
+            scenario_generators, "_REGISTRY", dict(scenario_generators._REGISTRY)
+        )
+
+    def test_built_in_generators_are_available(self):
+        assert {"gaussian", "kde", "no_fit"} <= set(scenario_generators.available())
+
+    def test_unknown_fit_type_names_the_available_generators(self):
+        with pytest.raises(ValidationError, match="Unknown fit_type 'magic'.*no_fit"):
+            ScenarioGenerationSettings(fit_type="magic")
+
+    def test_registered_generator_feeds_cvar_data(self, returns_dict):
+        n_assets = len(TICKERS)
+        R = np.arange(4 * n_assets, dtype=float).reshape(4, n_assets) / 100
+        mean = np.full(n_assets, 0.002)
+        p = np.array([0.1, 0.2, 0.3, 0.4])
+        calls = []
+
+        def generator(returns_dict, settings):
+            calls.append(settings)
+            return scenario_generators.Scenarios(R, mean=mean, p=p)
+
+        scenario_generators.register("custom", generator)
+        settings = ScenarioGenerationSettings(
+            fit_type="custom", generator_options={"alpha": 0.5}
+        )
+        cd = generate_cvar_data(returns_dict, settings)["cvar_data"]
+        np.testing.assert_array_equal(cd.R, R.T)
+        np.testing.assert_array_equal(cd.mean, mean)
+        np.testing.assert_array_equal(cd.p, p)
+        assert calls[0].generator_options == {"alpha": 0.5}
+
+    def test_generator_defaults_to_window_mean_and_equal_weights(self, returns_dict):
+        R = np.zeros((5, len(TICKERS)))
+        scenario_generators.register(
+            "custom", lambda returns_dict, settings: scenario_generators.Scenarios(R)
+        )
+        cd = generate_cvar_data(
+            returns_dict, ScenarioGenerationSettings(fit_type="custom")
+        )["cvar_data"]
+        np.testing.assert_array_equal(cd.mean, returns_dict["mean"])
+        np.testing.assert_allclose(cd.p, np.full(5, 0.2))
+
+    def test_scenarios_of_the_wrong_width_are_refused(self, returns_dict):
+        scenario_generators.register(
+            "custom",
+            lambda returns_dict, settings: scenario_generators.Scenarios(
+                np.zeros((5, len(TICKERS) + 1))
+            ),
+        )
+        with pytest.raises(ValueError, match="expected \\(num_scenarios, 3\\)"):
+            generate_cvar_data(
+                returns_dict, ScenarioGenerationSettings(fit_type="custom")
+            )
+
+    def test_installed_plugin_is_found_through_its_entry_point(
+        self, monkeypatch, returns_dict
+    ):
+        plugin = EntryPoint(
+            "from_plugin",
+            "portfolio_optimization.scenario_generators:_no_fit",
+            scenario_generators.ENTRY_POINT_GROUP,
+        )
+        monkeypatch.setattr(
+            scenario_generators,
+            "entry_points",
+            lambda group, **select: EntryPoints([plugin]).select(group=group, **select),
+        )
+        assert "from_plugin" in scenario_generators.available()
+        settings = ScenarioGenerationSettings(fit_type="from_plugin")
+        cd = generate_cvar_data(returns_dict, settings)["cvar_data"]
+        np.testing.assert_array_equal(cd.R, returns_dict["returns"].to_numpy().T)
 
 
 # ---------------------------------------------------------------------------
