@@ -5,7 +5,8 @@
 
 This module provides Pydantic-based settings classes for configuring:
 - Returns computation (return type, frequency, device)
-- Scenario generation (number of scenarios, fitting method, KDE settings)
+- Scenario generation (number of scenarios, scenario generator, KDE and
+  plugin settings)
 - API selection (solver API, constraint types)
 
 These settings classes provide validation, default values, and type safety
@@ -13,7 +14,7 @@ for the various configuration dictionaries used throughout the optimization
 workflow.
 """
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -73,14 +74,18 @@ class ScenarioGenerationSettings(BaseModel):
     num_scen : int
         Number of return scenarios to simulate. Default is 10000.
     fit_type : str
-        Distribution fitting method:
+        Scenario generator (see ``scenario_generators``):
         - 'gaussian': Fit multivariate normal distribution
         - 'kde': Kernel density estimation for non-parametric fitting
         - 'no_fit': Use historical returns directly as scenarios
+        - the name of a generator that an installed plugin package provides
         Default is 'kde'.
     kde_settings : KDESettings, optional
         Settings for KDE fitting. Only used when fit_type='kde'.
         If None and fit_type='kde', default KDESettings are used.
+    generator_options : dict
+        Options for a plugin's scenario generator, which validates them
+        itself. Default is empty.
     verbose : bool
         Whether to print progress information. Default is False.
     seed : int, optional
@@ -112,11 +117,15 @@ class ScenarioGenerationSettings(BaseModel):
     num_scen: int = Field(
         default=10000, gt=0, description="Number of scenarios to simulate"
     )
-    fit_type: Literal["gaussian", "kde", "no_fit"] = Field(
-        default="kde", description="Distribution fitting method"
+    fit_type: str = Field(
+        default="kde",
+        description="Scenario generator: 'gaussian', 'kde', 'no_fit', or a plugin's",
     )
     kde_settings: Optional[KDESettings] = Field(
         default=None, description="KDE-specific settings"
+    )
+    generator_options: dict[str, Any] = Field(
+        default_factory=dict, description="Options for a plugin's scenario generator"
     )
     verbose: bool = Field(default=False, description="Print progress information")
     seed: Optional[int] = Field(
@@ -130,6 +139,17 @@ class ScenarioGenerationSettings(BaseModel):
         if self.fit_type == "kde" and self.kde_settings is None:
             self.kde_settings = KDESettings()
         return self
+
+    @field_validator("fit_type")
+    @classmethod
+    def check_fit_type(cls, v: str) -> str:
+        """Refuse a fit_type that no built-in or installed generator provides."""
+        # Imported here: scenario_generators reaches cvar_utils, which imports
+        # this module.
+        from . import scenario_generators
+
+        scenario_generators.get(v)
+        return v
 
 
 class ReturnsComputeSettings(BaseModel):
