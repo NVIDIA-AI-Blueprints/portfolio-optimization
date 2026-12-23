@@ -739,6 +739,45 @@ class TestBacktester:
         assert cumulative_returns[0] == pytest.approx(1.0)
         assert cumulative_returns[1] == pytest.approx(0.995)
 
+    @pytest.mark.parametrize(
+        ("weights", "cash"),
+        [
+            ([0.5, 0.5, 0.0], 0.0),
+            ([0.8, -0.3, 0.3], 0.2),
+        ],
+    )
+    def test_log_and_linear_returns_give_the_same_value(self, weights, cash):
+        rng = np.random.default_rng(7)
+        prices = pd.DataFrame(
+            100 * np.exp(np.cumsum(rng.normal(0, 0.03, (253, 3)), axis=0)),
+            index=pd.bdate_range("2023-01-02", periods=253),
+            columns=TICKERS,
+        )
+        portfolio = Portfolio(
+            name="test", tickers=TICKERS, weights=np.array(weights), cash=cash
+        )
+        values = {}
+        for return_type in ("LOG", "LINEAR"):
+            returns_dict = calculate_returns(
+                prices,
+                returns_compute_settings=ReturnsComputeSettings(
+                    return_type=return_type, freq=1
+                ),
+            )
+            bt = portfolio_backtester(
+                portfolio,
+                returns_dict,
+                risk_free_rate=0.0001,
+                benchmark_portfolios=[],
+            )
+            result = bt.backtest_single_portfolio(portfolio)
+            values[return_type] = result["cumulative returns"].iloc[0]
+
+        simple = prices.pct_change().dropna().to_numpy()
+        expected = np.prod(1 + simple @ np.array(weights) + 0.0001 * cash)
+        assert values["LINEAR"][-1] == pytest.approx(expected)
+        np.testing.assert_allclose(values["LOG"], values["LINEAR"], rtol=1e-10)
+
     def test_drawdown_known_series(self):
         values = np.array([1.0, 1.1, 1.05, 0.9, 0.95, 1.0])
         bt = portfolio_backtester.__new__(portfolio_backtester)

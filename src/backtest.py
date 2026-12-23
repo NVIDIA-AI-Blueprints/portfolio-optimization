@@ -611,6 +611,11 @@ class portfolio_backtester:
         np.ndarray
             Portfolio returns time series
         """
+        if self._return_type == "LOG":
+            # Log returns add up over time but not across assets: convert to
+            # simple returns, take the weighted sum, and convert back.
+            simple_returns = np.expm1(self._R) @ weights
+            return np.log1p(simple_returns + np.expm1(self.risk_free_rate) * cash)
         return self._R @ weights + self.risk_free_rate * cash
 
     def sharpe_ratio(self, excess_returns):
