@@ -23,6 +23,7 @@ from portfolio_optimization.cvar_utils import (
 )
 from portfolio_optimization.mean_variance_parameters import MeanVarianceParameters
 from portfolio_optimization.portfolio import Portfolio
+from portfolio_optimization.rebalance import rebalance_portfolio
 from portfolio_optimization.settings import (
     ApiSettings,
     KDESettings,
@@ -745,6 +746,67 @@ class TestBacktester:
         mdd = bt.max_drawdown(values)
         expected = (1.1 - 0.9) / 1.1
         np.testing.assert_allclose(mdd, expected, atol=1e-10)
+
+
+class TestDriftTrigger:
+    """The drift trigger must look at the backtest window, not the look-back data."""
+
+    @staticmethod
+    def _rebalancer(history, trading, threshold=0.05, norm=1):
+        prices = pd.DataFrame(
+            np.vstack([history, trading]),
+            index=pd.bdate_range("2022-01-03", periods=len(history) + len(trading)),
+            columns=["UP", "DOWN"],
+        )
+        rebalancer = rebalance_portfolio.__new__(rebalance_portfolio)
+        rebalancer.price_data = prices
+        rebalancer.dates_range = prices.index[len(history) :]
+        rebalancer.look_forward_window = len(trading) - 1
+        rebalancer.re_optimize_criteria = {"norm": norm}
+        rebalancer.re_optimize_threshold = threshold
+        return rebalancer
+
+    flat = np.full((30, 2), 100.0)
+    diverging = np.column_stack([np.linspace(100, 200, 30), np.linspace(100, 50, 30)])
+
+    def test_triggers_on_drift_inside_the_window(self):
+        rebalancer = self._rebalancer(self.flat, self.diverging)
+        portfolio = Portfolio(
+            tickers=["UP", "DOWN"], weights=np.array([0.5, 0.5]), cash=0.0
+        )
+        deviation, triggered = rebalancer._check_drift_from_optimal(portfolio, 0)
+        # $0.50/$0.50 becomes $1.00/$0.25, i.e. weights 0.8/0.2.
+        assert deviation == pytest.approx(0.6)
+        assert triggered
+
+    def test_ignores_moves_before_the_trading_period(self):
+        rebalancer = self._rebalancer(self.diverging, self.flat)
+        portfolio = Portfolio(
+            tickers=["UP", "DOWN"], weights=np.array([0.5, 0.5]), cash=0.0
+        )
+        deviation, triggered = rebalancer._check_drift_from_optimal(portfolio, 0)
+        assert deviation == pytest.approx(0.0)
+        assert not triggered
+
+    def test_common_move_is_not_drift(self):
+        doubling = np.column_stack([np.linspace(100, 200, 30)] * 2)
+        rebalancer = self._rebalancer(self.flat, doubling)
+        portfolio = Portfolio(
+            tickers=["UP", "DOWN"], weights=np.array([0.5, 0.5]), cash=0.0
+        )
+        deviation, triggered = rebalancer._check_drift_from_optimal(portfolio, 0)
+        assert deviation == pytest.approx(0.0)
+        assert not triggered
+
+    def test_cash_counts_towards_portfolio_value(self):
+        rebalancer = self._rebalancer(self.flat, self.diverging)
+        portfolio = Portfolio(
+            tickers=["UP", "DOWN"], weights=np.array([0.4, 0.4]), cash=0.2
+        )
+        deviation, _ = rebalancer._check_drift_from_optimal(portfolio, 0)
+        # $0.80 + $0.20 + $0.20 cash = $1.20.
+        expected = abs(0.8 / 1.2 - 0.4) + abs(0.2 / 1.2 - 0.4)
+        assert deviation == pytest.approx(expected)
 
 
 class TestCompareResultsLabels:

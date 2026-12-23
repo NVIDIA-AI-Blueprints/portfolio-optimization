@@ -530,7 +530,7 @@ class rebalance_portfolio:
         optimal_portfolio : Portfolio
             Target optimal allocation.
         backtest_idx : int
-            Current backtest date index.
+            Position of the backtest window start in ``self.dates_range``.
 
         Returns
         -------
@@ -542,11 +542,17 @@ class rebalance_portfolio:
 
         re_optimize_flag = False
 
-        price_change = self.price_data.iloc[backtest_idx].div(
-            self.price_data.iloc[backtest_idx + self.look_forward_window]
+        # backtest_idx counts trading dates (dates_range), not rows of price_data,
+        # which also holds the look-back history.
+        window_start = self.dates_range[backtest_idx]
+        window_end = self.dates_range[backtest_idx + self.look_forward_window]
+        price_change = self.price_data.loc[window_end].div(
+            self.price_data.loc[window_start]
         )
-
-        cur_portfolio_weights = price_change.to_numpy() * optimal_portfolio.weights
+        position_values = price_change.to_numpy() * optimal_portfolio.weights
+        # Cash is held flat; dividing by the total value turns values into weights.
+        portfolio_growth = np.sum(position_values) + optimal_portfolio.cash
+        cur_portfolio_weights = position_values / portfolio_growth
 
         if self.re_optimize_criteria["norm"] == 2:
             deviation = np.sum(
